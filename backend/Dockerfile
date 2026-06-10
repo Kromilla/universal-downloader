@@ -1,4 +1,4 @@
-FROM node:18-bookworm-slim
+FROM node:20-bookworm-slim
 
 # Instalar dependencias del sistema necesarias para yt-dlp
 RUN apt-get update && \

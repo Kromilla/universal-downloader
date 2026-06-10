@@ -1,6 +1,8 @@
 const express = require('express');
 const cors = require('cors');
-const { execSync, spawn } = require('child_process');
+const { exec, spawn } = require('child_process');
+const util = require('util');
+const execAsync = util.promisify(exec);
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -11,11 +13,16 @@ app.use(express.json());
 // Intenta encontrar el binario de yt-dlp del sistema
 let ytDlpBinary = 'yt-dlp';
 try {
+    const { execSync } = require('child_process');
     ytDlpBinary = execSync('which yt-dlp').toString().trim();
     console.log(`[INIT] Usando yt-dlp del sistema: ${ytDlpBinary}`);
 } catch(e) {
     console.log('[INIT] No se encontro yt-dlp global, asumiendo yt-dlp en PATH.');
 }
+
+// Configuración antibot para YouTube
+const bypassArgs = ['--extractor-args', 'youtube:player-client=ios,android,web'];
+const bypassArgsStr = `--extractor-args "youtube:player-client=ios,android,web"`;
 
 // Obtener info del video
 app.get('/api/info', async (req, res) => {
@@ -27,7 +34,12 @@ app.get('/api/info', async (req, res) => {
 
         console.log(`[INFO] Solicitando metadatos para: ${url}`);
         
-        const stdout = execSync(`${ytDlpBinary} --dump-single-json --no-check-certificates --no-warnings --prefer-free-formats "${url}"`);
+        // Ejecución asíncrona con maxBuffer de 5MB y timeout de 30 segundos
+        const { stdout, stderr } = await execAsync(
+            `${ytDlpBinary} --dump-single-json --no-check-certificates --no-warnings --prefer-free-formats ${bypassArgsStr} "${url}"`, 
+            { maxBuffer: 1024 * 1024 * 5, timeout: 30000 }
+        );
+        
         const output = JSON.parse(stdout.toString());
 
         const formats = output.formats.map(f => ({
@@ -74,6 +86,7 @@ app.get('/api/download', (req, res) => {
     const subprocess = spawn(ytDlpBinary, [
         '--no-check-certificates',
         '--no-warnings',
+        ...bypassArgs,
         '-f', formatArg,
         '-o', '-', // Output to stdout
         url

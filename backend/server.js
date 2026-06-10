@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const youtubedl = require('youtube-dl-exec');
+const { execSync } = require('child_process');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -8,7 +9,22 @@ const PORT = process.env.PORT || 3001;
 app.use(cors());
 app.use(express.json());
 
-// Obtener info del video (título, formatos, thumbnail)
+// Intenta encontrar el binario de yt-dlp del sistema
+let ytDlpBinary = 'yt-dlp';
+try {
+    ytDlpBinary = execSync('which yt-dlp').toString().trim();
+    console.log(`[INIT] Usando yt-dlp del sistema: ${ytDlpBinary}`);
+} catch(e) {
+    console.log('[INIT] No se encontro yt-dlp global, usando el descargado por la libreria.');
+}
+
+const baseConfig = {
+    noCheckCertificates: true,
+    noWarnings: true,
+    youtubeDlBinary: ytDlpBinary || undefined
+};
+
+// Obtener info del video
 app.get('/api/info', async (req, res) => {
     try {
         const { url } = req.query;
@@ -19,11 +35,10 @@ app.get('/api/info', async (req, res) => {
         console.log(`[INFO] Solicitando metadatos para: ${url}`);
         
         const output = await youtubedl(url, {
+            ...baseConfig,
             dumpSingleJson: true,
-            noCheckCertificates: true,
-            noWarnings: true,
             preferFreeFormats: true,
-            addHeader: ['referer:youtube.com', 'user-agent:Mozilla/5.0 (Windows NT 10.0; Win64; x64)']
+            // NO AGREGAR HEADERS CUSTOM AQUÍ, ROMPEN LA EVASIÓN DE BOTS DE YT-DLP
         });
 
         const formats = output.formats.map(f => ({
@@ -49,7 +64,7 @@ app.get('/api/info', async (req, res) => {
 
     } catch (error) {
         console.error('[ERROR] Error obteniendo info:', error.message);
-        res.status(500).json({ error: 'Fallo al obtener información del video', details: error.message });
+        res.status(500).json({ error: 'Fallo al obtener información del video. Si es YouTube, podría haber bloqueos temporales.', details: error.message });
     }
 });
 
@@ -68,11 +83,9 @@ app.get('/api/download', (req, res) => {
     res.setHeader('Content-Type', 'application/octet-stream');
 
     const subprocess = youtubedl.exec(url, {
-        noCheckCertificates: true,
-        noWarnings: true,
+        ...baseConfig,
         format: formatArg,
         output: '-', // Pipe output to stdout
-        addHeader: ['referer:youtube.com', 'user-agent:Mozilla/5.0 (Windows NT 10.0; Win64; x64)']
     });
 
     subprocess.stdout.pipe(res);

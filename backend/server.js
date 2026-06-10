@@ -1,7 +1,6 @@
 const express = require('express');
 const cors = require('cors');
-const youtubedl = require('youtube-dl-exec');
-const { execSync } = require('child_process');
+const { execSync, spawn } = require('child_process');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -15,14 +14,8 @@ try {
     ytDlpBinary = execSync('which yt-dlp').toString().trim();
     console.log(`[INIT] Usando yt-dlp del sistema: ${ytDlpBinary}`);
 } catch(e) {
-    console.log('[INIT] No se encontro yt-dlp global, usando el descargado por la libreria.');
+    console.log('[INIT] No se encontro yt-dlp global, asumiendo yt-dlp en PATH.');
 }
-
-const baseConfig = {
-    noCheckCertificates: true,
-    noWarnings: true,
-    youtubeDlBinary: ytDlpBinary || undefined
-};
 
 // Obtener info del video
 app.get('/api/info', async (req, res) => {
@@ -34,12 +27,8 @@ app.get('/api/info', async (req, res) => {
 
         console.log(`[INFO] Solicitando metadatos para: ${url}`);
         
-        const output = await youtubedl(url, {
-            ...baseConfig,
-            dumpSingleJson: true,
-            preferFreeFormats: true,
-            // NO AGREGAR HEADERS CUSTOM AQUÍ, ROMPEN LA EVASIÓN DE BOTS DE YT-DLP
-        });
+        const stdout = execSync(`${ytDlpBinary} --dump-single-json --no-check-certificates --no-warnings --prefer-free-formats "${url}"`);
+        const output = JSON.parse(stdout.toString());
 
         const formats = output.formats.map(f => ({
             format_id: f.format_id,
@@ -82,16 +71,18 @@ app.get('/api/download', (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename="download.mp4"`);
     res.setHeader('Content-Type', 'application/octet-stream');
 
-    const subprocess = youtubedl.exec(url, {
-        ...baseConfig,
-        format: formatArg,
-        output: '-', // Pipe output to stdout
-    });
+    const subprocess = spawn(ytDlpBinary, [
+        '--no-check-certificates',
+        '--no-warnings',
+        '-f', formatArg,
+        '-o', '-', // Output to stdout
+        url
+    ]);
 
     subprocess.stdout.pipe(res);
 
     subprocess.stderr.on('data', (data) => {
-        console.log(`[YT-DLP] ${data}`);
+        console.log(`[YT-DLP] ${data.toString().trim()}`);
     });
 
     subprocess.on('error', (err) => {

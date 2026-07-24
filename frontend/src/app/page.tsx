@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { motion, AnimatePresence, useMotionValue, useTransform } from "framer-motion";
-import { Search, Download, Loader2, PlayCircle, Music, AlertCircle, Sparkles, ChevronDown, MonitorPlay, Smartphone } from "lucide-react";
+import { Search, Download, Loader2, Music, AlertCircle, Sparkles, ChevronDown, MonitorPlay } from "lucide-react";
 import axios from "axios";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4001";
@@ -55,8 +55,18 @@ function TiltCard({ children }: { children: React.ReactNode }) {
 }
 
 // Componente de Partículas Flotantes
+interface Particle {
+  id: number;
+  x: number;
+  y: number;
+  size: number;
+  duration: number;
+  baseOpacity: number;
+  driftX: number;
+}
+
 function FloatingParticles() {
-  const [particles, setParticles] = useState<{ id: number; x: number; y: number; size: number; duration: number }[]>([]);
+  const [particles, setParticles] = useState<Particle[]>([]);
 
   useEffect(() => {
     const newParticles = Array.from({ length: 20 }).map((_, i) => ({
@@ -65,7 +75,12 @@ function FloatingParticles() {
       y: Math.random() * 100,
       size: Math.random() * 4 + 1,
       duration: Math.random() * 10 + 10,
+      baseOpacity: 0.1 + Math.random() * 0.3,
+      driftX: Math.random() * 10 - 5,
     }));
+    // Generado solo en el cliente (tras montar) para evitar un mismatch de
+    // hidratación entre el render de servidor y el del navegador.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setParticles(newParticles);
   }, []);
 
@@ -80,12 +95,12 @@ function FloatingParticles() {
             top: `${p.y}%`,
             width: p.size,
             height: p.size,
-            opacity: 0.1 + Math.random() * 0.3,
+            opacity: p.baseOpacity,
             boxShadow: `0 0 ${p.size * 2}px rgba(255,255,255,0.5)`,
           }}
           animate={{
             y: [`${p.y}%`, `${p.y - 20}%`, `${p.y}%`],
-            x: [`${p.x}%`, `${p.x + (Math.random() * 10 - 5)}%`, `${p.x}%`],
+            x: [`${p.x}%`, `${p.x + p.driftX}%`, `${p.x}%`],
             opacity: [0.1, 0.4, 0.1],
           }}
           transition={{
@@ -120,8 +135,9 @@ export default function Home() {
         params: { url }
       });
       setMediaInfo(res.data);
-    } catch (err: any) {
-      setError(err.response?.data?.error || "Error fetching video info. Check the URL and try again.");
+    } catch (err) {
+      const message = axios.isAxiosError(err) ? err.response?.data?.error : undefined;
+      setError(message || "Error fetching video info. Check the URL and try again.");
     } finally {
       setLoading(false);
     }
@@ -378,6 +394,10 @@ export default function Home() {
           )}
         </AnimatePresence>
       </motion.div>
+      <p className="mt-16 max-w-2xl text-center text-xs text-neutral-600 px-4 z-10">
+        Esta herramienta es para uso personal. Respeta los derechos de autor y los términos de servicio
+        de cada plataforma; descarga únicamente contenido que tengas permitido descargar.
+      </p>
       <div className="h-24 w-full" />
     </div>
   );

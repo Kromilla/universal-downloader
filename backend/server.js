@@ -1,45 +1,89 @@
 const express = require('express');
 const cors = require('cors');
-const { exec, spawn } = require('child_process');
+const rateLimit = require('express-rate-limit');
+const { spawn, execFile, execSync } = require('child_process');
 const util = require('util');
-const execAsync = util.promisify(exec);
+const execFileAsync = util.promisify(execFile);
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 
-app.use(cors());
+// En producción, restringe esto a la URL real del frontend (ej. FRONTEND_URL=https://tuapp.com)
+const allowedOrigin = process.env.FRONTEND_URL || '*';
+app.use(cors({ origin: allowedOrigin }));
 app.use(express.json());
+
+// Necesario si el backend corre detrás de un proxy/balanceador (Nginx, Render, etc.)
+// para que express-rate-limit identifique correctamente la IP real del cliente.
+app.set('trust proxy', 1);
 
 // Intenta encontrar el binario de yt-dlp del sistema
 let ytDlpBinary = 'yt-dlp';
 try {
-    const { execSync } = require('child_process');
     ytDlpBinary = execSync('which yt-dlp').toString().trim();
     console.log(`[INIT] Usando yt-dlp del sistema: ${ytDlpBinary}`);
-} catch(e) {
+} catch (e) {
     console.log('[INIT] No se encontro yt-dlp global, asumiendo yt-dlp en PATH.');
 }
 
 // Configuración antibot para YouTube
 const bypassArgs = ['--extractor-args', 'youtube:player-client=ios,android,web'];
-const bypassArgsStr = `--extractor-args "youtube:player-client=ios,android,web"`;
+
+// Solo se aceptan URLs http/https bien formadas. Esto evita tanto inyección de
+// comandos (nunca se interpola texto de usuario en un shell) como que un valor
+// "raro" sea interpretado por yt-dlp como una ruta local o una opción.
+function isValidMediaUrl(value) {
+    if (typeof value !== 'string' || value.length > 2048) return false;
+    try {
+        const parsed = new URL(value);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+        return false;
+    }
+}
+
+const infoLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Demasiadas solicitudes. Intenta de nuevo en un minuto.' }
+});
+
+const downloadLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    limit: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Demasiadas descargas. Intenta de nuevo en unos minutos.' }
+});
+
+// Límite simple de descargas concurrentes para no saturar CPU/ancho de banda del servidor
+const MAX_CONCURRENT_DOWNLOADS = parseInt(process.env.MAX_CONCURRENT_DOWNLOADS || '5', 10);
+const DOWNLOAD_TIMEOUT_MS = parseInt(process.env.DOWNLOAD_TIMEOUT_MS || '900000', 10); // 15 min
+let activeDownloads = 0;
+
+app.get('/api/health', (req, res) => {
+    res.json({ status: 'ok', activeDownloads });
+});
 
 // Obtener info del video
-app.get('/api/info', async (req, res) => {
-    try {
-        const { url } = req.query;
-        if (!url) {
-            return res.status(400).json({ error: 'URL es requerida' });
-        }
+app.get('/api/info', infoLimiter, async (req, res) => {
+    const { url } = req.query;
 
+    if (!isValidMediaUrl(url)) {
+        return res.status(400).json({ error: 'URL inválida. Debe ser una URL http/https.' });
+    }
+
+    try {
         console.log(`[INFO] Solicitando metadatos para: ${url}`);
-        
-        // Ejecución asíncrona con maxBuffer de 5MB y timeout de 30 segundos
-        const { stdout, stderr } = await execAsync(
-            `${ytDlpBinary} --dump-single-json --no-check-certificates --no-warnings --prefer-free-formats ${bypassArgsStr} "${url}"`, 
+
+        const { stdout } = await execFileAsync(
+            ytDlpBinary,
+            ['--dump-single-json', '--no-check-certificates', '--no-warnings', '--prefer-free-formats', ...bypassArgs, url],
             { maxBuffer: 1024 * 1024 * 5, timeout: 30000 }
         );
-        
+
         const output = JSON.parse(stdout.toString());
 
         const formats = output.formats.map(f => ({
@@ -65,15 +109,20 @@ app.get('/api/info', async (req, res) => {
 
     } catch (error) {
         console.error('[ERROR] Error obteniendo info:', error.message);
-        res.status(500).json({ error: 'Fallo al obtener información del video. Si es YouTube, podría haber bloqueos temporales.', details: error.message });
+        res.status(500).json({ error: 'Fallo al obtener información del video. Si es YouTube, podría haber bloqueos temporales.' });
     }
 });
 
 // Endpoint para descargar
-app.get('/api/download', (req, res) => {
+app.get('/api/download', downloadLimiter, (req, res) => {
     const { url, format } = req.query;
-    if (!url) {
-        return res.status(400).json({ error: 'URL es requerida' });
+
+    if (!isValidMediaUrl(url)) {
+        return res.status(400).json({ error: 'URL inválida. Debe ser una URL http/https.' });
+    }
+
+    if (activeDownloads >= MAX_CONCURRENT_DOWNLOADS) {
+        return res.status(503).json({ error: 'El servidor está ocupado con otras descargas. Intenta de nuevo en un momento.' });
     }
 
     console.log(`[DOWNLOAD] Iniciando descarga para: ${url} (Format: ${format || 'best'})`);
@@ -92,6 +141,21 @@ app.get('/api/download', (req, res) => {
         url
     ]);
 
+    activeDownloads++;
+    let finished = false;
+
+    const timeoutHandle = setTimeout(() => {
+        console.warn(`[DOWNLOAD] Timeout alcanzado, matando proceso para: ${url}`);
+        subprocess.kill('SIGKILL');
+    }, DOWNLOAD_TIMEOUT_MS);
+
+    const cleanup = () => {
+        if (finished) return;
+        finished = true;
+        activeDownloads--;
+        clearTimeout(timeoutHandle);
+    };
+
     subprocess.stdout.pipe(res);
 
     subprocess.stderr.on('data', (data) => {
@@ -100,8 +164,18 @@ app.get('/api/download', (req, res) => {
 
     subprocess.on('error', (err) => {
         console.error('[ERROR] Descarga fallida:', err);
+        cleanup();
         if (!res.headersSent) {
             res.status(500).json({ error: 'Error en la descarga' });
+        }
+    });
+
+    subprocess.on('close', cleanup);
+
+    // Si el cliente cierra la conexión antes de tiempo, mata el proceso para no desperdiciar recursos
+    res.on('close', () => {
+        if (!finished) {
+            subprocess.kill('SIGKILL');
         }
     });
 });

@@ -8,15 +8,19 @@ services:
       - "4001:3001"
     environment:
       - PORT=3001
+      - FRONTEND_URL=${FRONTEND_URL:-*}
+      - MAX_CONCURRENT_DOWNLOADS=${MAX_CONCURRENT_DOWNLOADS:-5}
     restart: unless-stopped
 
   frontend:
     build:
       context: ./frontend
+      args:
+        - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:4001}
     ports:
       - "3000:3000"
     environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:4001
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:4001}
     depends_on:
       - backend
     restart: unless-stopped
